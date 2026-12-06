@@ -5,14 +5,20 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { DedicatedModeProvider, useDedicatedMode } from "./DedicatedModeContext";
 
-export function Shell({ children }: { children: React.ReactNode }) {
+function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { isDedicated } = useDedicatedMode();
 
-  // Don't render Shell chrome on login page
-  if (pathname === "/login") {
-    return <main className="min-h-screen w-full bg-slate-100">{children}</main>;
+  // Don't render Shell chrome on login page or in Dedicated Fullscreen Letter Mode
+  if (pathname === "/login" || isDedicated) {
+    return (
+      <main className="min-h-screen w-full bg-slate-100">
+        {children}
+      </main>
+    );
   }
 
   return (
@@ -37,5 +43,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
     </div>
+  );
+}
+
+export function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <DedicatedModeProvider>
+      <ShellInner>{children}</ShellInner>
+    </DedicatedModeProvider>
   );
 }

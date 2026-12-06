@@ -114,6 +114,11 @@ function cleanCompanyPrefix(raw: string): string {
     .trim();
 }
 
+const GENERIC_NON_SYMBOL_WORDS = new Set([
+  "POWER", "PKR", "CDC", "LTD", "LIMITED", "PVT", "PRIVATE", "THE", "AND",
+  "FOR", "BANK", "TRUST", "OIL", "GAS", "ROSE", "ICE", "HOLDING", "SERVICE"
+]);
+
 /**
  * Formatter for multi-folio table rows and single company resolution.
  * Output: "Full Company Name (SYMBOL)"
@@ -145,7 +150,7 @@ export function formatCompanyWithSymbol(rawInput: string): {
     }
   }
 
-  // 2. Check if rawInput is an exact symbol (e.g. "CHCC", "OGDC", "KEL", "MICL", "LTPL")
+  // 2. Check if rawInput is an exact symbol (e.g. "CHCC", "OGDC", "KEL", "POWER")
   const upper = trimmed.toUpperCase();
   const matchedFull = lookupSymbol(upper);
   if (matchedFull) {
@@ -157,9 +162,49 @@ export function formatCompanyWithSymbol(rawInput: string): {
     };
   }
 
-  // 3. Check if rawInput contains a known symbol as a standalone word (e.g. "Comp: CHCC" or "CHCC Cement")
+  // 3. Check exact full-name mapping BEFORE substring/word-token scans
+  const cleanLower = trimmed.toLowerCase().replace(/\s+/g, " ");
+  if (FULL_NAME_TO_SYMBOL_MAP[cleanLower]) {
+    const sym = FULL_NAME_TO_SYMBOL_MAP[cleanLower];
+    const full = EXACT_SYMBOL_MAP[sym] || trimmed;
+    return {
+      symbol: sym,
+      fullName: full,
+      displayName: `${full} (${sym})`,
+      isFound: true
+    };
+  }
+
+  // 4. Match against canonicalCompanies list (exact first, then longest substring match)
+  const exactCanonical = canonicalCompanies.find(c => c.toLowerCase().trim() === cleanLower);
+  if (exactCanonical) {
+    const sym = lookupSymbolFromName(exactCanonical) || "";
+    return {
+      symbol: sym,
+      fullName: exactCanonical,
+      displayName: sym ? `${exactCanonical} (${sym})` : exactCanonical,
+      isFound: true
+    };
+  }
+
+  const sortedCanonical = [...canonicalCompanies].sort((a, b) => b.length - a.length);
+  for (const c of sortedCanonical) {
+    const cLower = c.toLowerCase();
+    if (cLower.includes(cleanLower) || cleanLower.includes(cLower)) {
+      const sym = lookupSymbolFromName(c) || "";
+      return {
+        symbol: sym,
+        fullName: c,
+        displayName: sym ? `${c} (${sym})` : c,
+        isFound: true
+      };
+    }
+  }
+
+  // 5. Check standalone symbol tokens (strictly uppercase in input, or non-generic symbols like CHCC, SSGC, OGDC)
   for (const [sym, fullName] of Object.entries(EXACT_SYMBOL_MAP)) {
-    const wordRegex = new RegExp(`\\b${sym}\\b`, 'i');
+    const isGeneric = GENERIC_NON_SYMBOL_WORDS.has(sym.toUpperCase());
+    const wordRegex = new RegExp(`\\b${sym}\\b`, isGeneric ? "" : "i");
     if (wordRegex.test(trimmed)) {
       return {
         symbol: sym,
@@ -170,7 +215,7 @@ export function formatCompanyWithSymbol(rawInput: string): {
     }
   }
 
-  // 4. Check if rawInput is a full company name that maps to a symbol
+  // 6. Fallback to lookupSymbolFromName
   const foundSym = lookupSymbolFromName(trimmed);
   if (foundSym) {
     const full = EXACT_SYMBOL_MAP[foundSym] || trimmed;
@@ -182,22 +227,7 @@ export function formatCompanyWithSymbol(rawInput: string): {
     };
   }
 
-  // 5. Fuzzy match against canonicalCompanies list in database
-  const cleanLower = trimmed.toLowerCase();
-  for (const c of canonicalCompanies) {
-    const cLower = c.toLowerCase();
-    if (cLower === cleanLower || cLower.includes(cleanLower) || cleanLower.includes(cLower)) {
-      const sym = lookupSymbolFromName(c) || "";
-      return {
-        symbol: sym,
-        fullName: c,
-        displayName: sym ? `${c} (${sym})` : c,
-        isFound: true
-      };
-    }
-  }
-
-  // 6. Unrecognized company/symbol fallback
+  // 7. Unrecognized company/symbol fallback
   return {
     symbol: upper.length <= 6 ? upper : "",
     fullName: trimmed,

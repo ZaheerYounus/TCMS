@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useEffect } from "react";
 import { 
   Building2, 
   SearchX, 
@@ -24,6 +24,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { exportNoFolioFoundDocx } from "@/lib/docxExport";
+import { LetterUploadZone } from "@/components/letters/LetterUploadZone";
+import { DedicatedWorkspaceBar } from "@/components/letters/DedicatedWorkspaceBar";
+import { useDedicatedMode } from "@/components/layout/DedicatedModeContext";
 
 export function NoFolioFoundLetter() {
   // Reference & Date
@@ -70,11 +73,28 @@ export function NoFolioFoundLetter() {
   const [signatory2, setSignatory2] = useState("Authorized Signatory");
 
   // UI States
+  const { isDedicated, setDedicated, consumeNewTabSnapshot } = useDedicatedMode();
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState("");
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const snap = consumeNewTabSnapshot();
+    if (!snap) return;
+    if (snap.refNo !== undefined) setRefNo(snap.refNo);
+    if (snap.date !== undefined) setDate(snap.date);
+    if (snap.recipientName !== undefined) setRecipientName(snap.recipientName);
+    if (snap.applicantFather !== undefined) setApplicantFather(snap.applicantFather);
+    if (snap.lawFirm !== undefined) setLawFirm(snap.lawFirm);
+    if (snap.recipientAddress !== undefined) setRecipientAddress(snap.recipientAddress);
+    if (snap.recipientContact !== undefined) setRecipientContact(snap.recipientContact);
+    if (snap.deceasedName !== undefined) setDeceasedName(snap.deceasedName);
+    if (snap.deceasedCnic !== undefined) setDeceasedCnic(snap.deceasedCnic);
+    if (snap.folio !== undefined) setFolio(snap.folio);
+    if (snap.companyName !== undefined) setCompanyName(snap.companyName);
+    if (Array.isArray(snap.receivedDocs)) setReceivedDocs(snap.receivedDocs);
+  }, [consumeNewTabSnapshot]);
 
   const handleAddDoc = () => {
     if (newDocText.trim()) {
@@ -150,11 +170,36 @@ export function NoFolioFoundLetter() {
     }
   };
 
-  // AI scan using backend route (Gemini 3.5 Flash-Lite)
-  const handleFileUpload = async (file: File) => {
+  // AI scan using backend route + mobile scan support
+  const handleFileUpload = async (file: File, preExtracted?: any) => {
     setUploading(true);
     setUploadSuccess("");
+    const applyParsed = (d: any) => {
+      if (!d) return false;
+      const hasAny = Boolean(d.deceased || d.legalHeir || d.company || d.folio || d.lawFirm || d.deceasedCnic);
+      if (!hasAny) return false;
+      if (d.deceased) {
+        const cleanDeceased = d.deceased.toLowerCase().startsWith("late") ? d.deceased : `Late ${d.deceased}`;
+        setDeceasedName(cleanDeceased);
+      }
+      if (d.deceasedCnic) setDeceasedCnic(d.deceasedCnic);
+      if (d.legalHeir) setRecipientName(d.legalHeir);
+      if (d.applicantFather) setApplicantFather(d.applicantFather);
+      if (d.lawFirm) setLawFirm(d.lawFirm);
+      if (d.folio) setFolio(d.folio);
+      if (d.address !== undefined) setRecipientAddress(d.address || "");
+      if (d.contactNo) setRecipientContact(d.contactNo);
+      if (d.refNo) setRefNo(d.refNo);
+      if (d.company) setCompanyName(d.company);
+      if (d.receivedDocs && Array.isArray(d.receivedDocs) && d.receivedDocs.length > 0) {
+        setReceivedDocs(d.receivedDocs);
+      }
+      return true;
+    };
+
     try {
+      if (preExtracted) applyParsed(preExtracted);
+
       const formData = new FormData();
       formData.append("file", file);
 
@@ -169,44 +214,22 @@ export function NoFolioFoundLetter() {
 
       const json = await res.json();
       if (json.success && (json.parsed || json.data)) {
-        const d = json.parsed || json.data;
-        if (d.deceased) {
-          const cleanDeceased = d.deceased.toLowerCase().startsWith("late") 
-            ? d.deceased 
-            : `Late ${d.deceased}`;
-          setDeceasedName(cleanDeceased);
+        const d = { ...(preExtracted || {}), ...(json.parsed || json.data) };
+        if (applyParsed(d) || applyParsed(preExtracted)) {
+          setUploadSuccess("Document analyzed successfully. Letter fields updated.");
+          setDedicated(true);
+          setTimeout(() => setUploadSuccess(""), 4000);
+        } else {
+          throw new Error("Could not extract particulars. Please verify the image quality.");
         }
-        if (d.legalHeir) {
-          setRecipientName(d.legalHeir);
-        }
-        if (d.applicantFather) {
-          setApplicantFather(d.applicantFather);
-        }
-        if (d.lawFirm) {
-          setLawFirm(d.lawFirm);
-        }
-        if (d.folio) {
-          setFolio(d.folio);
-        }
-        setRecipientAddress(d.address || "");
-        if (d.contactNo) {
-          setRecipientContact(d.contactNo);
-        }
-        if (d.refNo) {
-          setRefNo(d.refNo);
-        }
-        if (d.company) {
-          setCompanyName(d.company);
-        }
-
-        setUploadSuccess("Document analyzed successfully. Letter fields updated.");
-        setTimeout(() => setUploadSuccess(""), 4000);
       } else {
         throw new Error(json.error || "Failed to parse document");
       }
     } catch (err: any) {
       console.error("AI Upload Error:", err);
-      alert(`AI Extraction note: ${err.message || "Could not extract data"}`);
+      if (!preExtracted) {
+        alert(`AI Extraction note: ${err.message || "Could not extract data"}`);
+      }
     } finally {
       setUploading(false);
     }
@@ -245,57 +268,24 @@ ${signatory1}                      ${signatory2}
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8">
+    <div className={isDedicated ? "min-h-screen bg-slate-100 pb-8" : ""}>
+      <DedicatedWorkspaceBar
+        title="No Folio Found Intimation Letter"
+        subtitle={`${deceasedName}${companyName ? ` • ${companyName}` : ""}`}
+        getSnapshot={() => ({ refNo, date, recipientName, applicantFather, lawFirm, recipientAddress, recipientContact, deceasedName, deceasedCnic, folio, companyName, receivedDocs })}
+      />
+      <div className={isDedicated ? "px-4 sm:px-6 pt-4 max-w-[1800px] mx-auto grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8" : "grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8"}>
       {/* ================= LEFT FORM CONTROLS (5 cols) ================= */}
       <div className="xl:col-span-5 space-y-4">
           
-          {/* Quick AI Upload Dropzone */}
-          <Card className="border-dashed border-2 border-slate-300 bg-slate-50/60 hover:bg-slate-50 transition-all">
-            <CardContent className="p-4">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.doc,.txt,.jpg,.jpeg,.png,.webp,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.[0]) {
-                    handleFileUpload(e.target.files[0]);
-                  }
-                }}
-              />
-              <div 
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center justify-between cursor-pointer group"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-lg bg-orange-100 text-[#F37021] group-hover:scale-105 transition-transform">
-                    <UploadCloud className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <span>Upload Letter / Inquiry</span>
-                      <Badge variant="outline" className="text-[10px] bg-white text-[#F37021] border-orange-200 py-0">
-                        AI Vision &amp; Docx
-                      </Badge>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {uploading ? "Analyzing document..." : "Drop letter (Word .docx/.doc, PDF, or image) to auto-detect particulars"}
-                    </p>
-                  </div>
-                </div>
-                <Button size="sm" variant="ghost" className="text-xs text-[#0B2B5E] font-semibold">
-                  Browse
-                </Button>
-              </div>
-
-              {uploadSuccess && (
-                <div className="mt-2 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-1.5 flex items-center gap-1.5">
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>{uploadSuccess}</span>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          {/* Quick AI Upload + Mobile Inwards Scan Zone */}
+          <LetterUploadZone
+            title="Upload Letter / Mobile Scan"
+            subtitle="Drop letter (Word, PDF, Image) or pick from Mobile Inwards"
+            uploading={uploading}
+            uploadSuccess={uploadSuccess}
+            onFileSelected={handleFileUpload}
+          />
 
           {/* Form Card */}
           <Card className="border-slate-200 shadow-xs">
@@ -655,5 +645,6 @@ ${signatory1}                      ${signatory2}
 
         </div>
       </div>
+    </div>
     );
 }

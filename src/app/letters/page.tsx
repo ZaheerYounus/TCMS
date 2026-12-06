@@ -79,6 +79,9 @@ import { NoFolioFoundLetter } from "@/components/letters/NoFolioFoundLetter";
 import { LetterNavTabs } from "@/components/letters/LetterNavTabs";
 import { MobileScansInbox } from "@/components/letters/MobileScansInbox";
 import { LetterHistoryView } from "@/components/letters/LetterHistoryView";
+import { DedicatedWorkspaceBar } from "@/components/letters/DedicatedWorkspaceBar";
+import { useDedicatedMode } from "@/components/layout/DedicatedModeContext";
+import { base64ScanToFile } from "@/components/letters/LetterUploadZone";
 
 interface MultiFolioItem {
   folio: string;
@@ -97,6 +100,7 @@ interface ScrutinyDocItem {
 
 export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: "single" | "multi" } = {}) {
   const searchParams = useSearchParams();
+  const { isDedicated, setDedicated, consumeNewTabSnapshot } = useDedicatedMode();
   const letterStage = "first";
   const [openAccordion, setOpenAccordion] = useState<Record<string, boolean>>({
     quickUpload: true,
@@ -480,6 +484,39 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
     }
   }, [searchParams]);
 
+  // Restore snapshot if opened in a Dedicated New Tab
+  useEffect(() => {
+    const snap = consumeNewTabSnapshot();
+    if (!snap) return;
+    if (snap.mode) setMode(snap.mode);
+    if (snap.refNo !== undefined) setRefNo(snap.refNo);
+    if (snap.date !== undefined) setDate(snap.date);
+    if (snap.folio !== undefined) setFolio(snap.folio);
+    if (snap.company !== undefined) setCompany(snap.company);
+    if (snap.compSymbol !== undefined) setCompSymbol(snap.compSymbol);
+    if (snap.deceased !== undefined) setDeceased(snap.deceased);
+    if (snap.shares !== undefined) setShares(snap.shares);
+    if (snap.certificates !== undefined) setCertificates(snap.certificates);
+    if (snap.legalHeir !== undefined) setLegalHeir(snap.legalHeir);
+    if (snap.applicantFather !== undefined) setApplicantFather(snap.applicantFather);
+    if (snap.relation !== undefined) setRelation(snap.relation);
+    if (snap.address !== undefined) setAddress(snap.address);
+    if (snap.contactNo !== undefined) setContactNo(snap.contactNo);
+    if (Array.isArray(snap.multiFolios)) setMultiFolios(snap.multiFolios);
+    if (Array.isArray(snap.receivedDocs)) setReceivedDocs(snap.receivedDocs);
+    if (Array.isArray(snap.requiredDocs)) setRequiredDocs(snap.requiredDocs);
+    if (snap.hasLostShares !== undefined) setHasLostShares(snap.hasLostShares);
+    if (snap.lostSharesDetail !== undefined) setLostSharesDetail(snap.lostSharesDetail);
+    if (snap.includeSif !== undefined) setIncludeSif(snap.includeSif);
+    if (snap.includeTransmissionDeed !== undefined) setIncludeTransmissionDeed(snap.includeTransmissionDeed);
+  }, [consumeNewTabSnapshot]);
+
+  const buildSnapshot = () => ({
+    mode, refNo, date, folio, company, compSymbol, deceased, shares, certificates,
+    legalHeir, applicantFather, relation, address, contactNo, multiFolios,
+    receivedDocs, requiredDocs, hasLostShares, lostSharesDetail, includeSif, includeTransmissionDeed,
+  });
+
   // Reordering functions for Required Formalities
   const moveRequiredDoc = (index: number, direction: "up" | "down") => {
     const targetIndex = direction === "up" ? index - 1 : index + 1;
@@ -550,83 +587,129 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
     setReceivedDocs(prev => prev.filter((_, i) => i !== index));
   };
 
+  // Unified AI extraction mapper for file uploads, mobile scans, and pasted text
+  const applyParsedData = (
+    rawParsed: ParsedLetterResult,
+    contextText: string = "",
+    fallbackPreset?: Partial<ParsedLetterResult>
+  ): boolean => {
+    const p: ParsedLetterResult = {
+      ...fallbackPreset,
+      ...rawParsed,
+      folio: rawParsed.folio || fallbackPreset?.folio || "",
+      company: rawParsed.company || fallbackPreset?.company || "",
+      compSymbol: rawParsed.compSymbol || fallbackPreset?.compSymbol || "",
+      deceased: rawParsed.deceased || fallbackPreset?.deceased || "",
+      legalHeir: rawParsed.legalHeir || fallbackPreset?.legalHeir || "",
+      applicantFather: rawParsed.applicantFather || fallbackPreset?.applicantFather || "",
+      relation: rawParsed.relation || fallbackPreset?.relation || "",
+      address: rawParsed.address || fallbackPreset?.address || "",
+      contactNo: rawParsed.contactNo || fallbackPreset?.contactNo || "",
+      shares: (rawParsed.shares && rawParsed.shares !== "—") ? rawParsed.shares : (fallbackPreset?.shares || rawParsed.shares || ""),
+      certificates: (rawParsed.certificates && rawParsed.certificates !== "—") ? rawParsed.certificates : (fallbackPreset?.certificates || rawParsed.certificates || ""),
+      multiFolios: (rawParsed.multiFolios && rawParsed.multiFolios.length > 0)
+        ? rawParsed.multiFolios
+        : (fallbackPreset?.multiFolios || []),
+    };
+
+    const hasValidMulti = Array.isArray(p.multiFolios) && p.multiFolios.some(m => m.company || (m.folio && m.folio !== "— Not provided"));
+    const hasAnyCoreField = Boolean(p.folio || p.company || p.deceased || p.legalHeir || p.address || p.contactNo || hasValidMulti);
+
+    if (!hasAnyCoreField) {
+      return false;
+    }
+
+    const isMulti = initialMode === "multi" || p.mode === "multi" || (p.multiFolios && p.multiFolios.length > 1);
+    setMode(initialMode === "single" ? "single" : isMulti ? "multi" : "single");
+
+    const resolvedRawComp = p.company || (p.multiFolios?.[0]?.company || "");
+    const resolvedCompInfo = formatCompanyWithSymbol(resolvedRawComp);
+    const finalCompany = resolvedCompInfo.fullName || resolvedCompInfo.displayName || resolvedRawComp;
+    const finalSymbol = resolvedCompInfo.symbol || p.compSymbol || lookupSymbol(resolvedRawComp) || "";
+
+    const rawFirstFolio = p.folio || (p.multiFolios?.[0]?.folio !== "— Not provided" ? p.multiFolios?.[0]?.folio : "") || "";
+
+    if (p.multiFolios && p.multiFolios.length > 0) {
+      const enriched = p.multiFolios.map(m => {
+        const compInfo = formatCompanyWithSymbol(m.company || finalCompany);
+        return {
+          folio: m.folio || rawFirstFolio || "— Not provided",
+          company: compInfo.isFound ? compInfo.displayName : (m.company || finalCompany || ""),
+          shares: m.shares || (p.shares && p.shares !== "—" ? p.shares : "—"),
+          certificates: m.certificates || (p.certificates && p.certificates !== "—" ? p.certificates : "—"),
+          stampDuty: m.stampDuty || "–"
+        };
+      });
+      setMultiFolios(enriched);
+    } else if (finalCompany || rawFirstFolio) {
+      setMultiFolios([{
+        folio: rawFirstFolio || "— Not provided",
+        company: resolvedCompInfo.isFound ? resolvedCompInfo.displayName : finalCompany,
+        shares: p.shares || "—",
+        certificates: p.certificates || "—",
+        stampDuty: "–"
+      }]);
+    }
+
+    if (rawFirstFolio) setFolio(rawFirstFolio);
+    if (finalCompany) setCompany(finalCompany);
+    if (finalSymbol) setCompSymbol(finalSymbol);
+    if (p.deceased) setDeceased(p.deceased);
+    if (p.legalHeir) setLegalHeir(p.legalHeir);
+    if (p.applicantFather) setApplicantFather(p.applicantFather);
+    if (p.relation) setRelation(p.relation);
+    if (p.address) setAddress(p.address);
+    if (p.contactNo) setContactNo(p.contactNo);
+    if (p.shares) setShares(p.shares);
+    if (p.certificates) setCertificates(p.certificates);
+    if (p.scripts) setScripts(p.scripts);
+
+    if (p.refNo) {
+      setRefNo(p.refNo);
+    } else if (finalSymbol || rawFirstFolio) {
+      const s = finalSymbol || "COMP";
+      const f = rawFirstFolio || "0000";
+      setRefNo(isMulti ? `CDCSR/LTC/GEN/${s}/${f}/26` : `CDCSR/LTC/${s}/${f}/26`);
+    }
+
+    const currentRec = p.receivedDocs && p.receivedDocs.length > 0 ? p.receivedDocs : receivedDocs;
+    if (p.receivedDocs && p.receivedDocs.length > 0) {
+      setReceivedDocs(p.receivedDocs);
+    }
+
+    const gap = p.gapAnalysis || calculateDocumentGap(currentRec, contextText);
+    setGapAnalysis(gap);
+
+    if (gap.missingDocs && gap.missingDocs.length > 0) {
+      setRequiredDocs(gap.missingDocs);
+    }
+    const lostFlag = Boolean(p.hasLostShares || gap.hasLostShares);
+    setHasLostShares(lostFlag);
+    if (p.lostSharesDetail) setLostSharesDetail(p.lostSharesDetail);
+
+    setExtractedDataSummary({
+      folio: rawFirstFolio,
+      company: finalCompany || finalSymbol,
+      deceased: p.deceased || "",
+      legalHeir: p.legalHeir || "",
+      contactNo: p.contactNo || "",
+      address: p.address || ""
+    });
+
+    setUploadSuccessMsg("Letter analyzed! All extracted particulars reflected into letter.");
+    setPreviewLayout("wide");
+    setDedicated(true);
+    return true;
+  };
+
   // Smart File Upload Handler with real-time percentage progress and human-like auto-reflection
-  const handleFileUpload = async (file: File) => {
+  const handleFileUpload = async (file: File, fallbackPreset?: Partial<ParsedLetterResult>) => {
     if (!file) return;
     setUploadingFile(true);
     setUploadProgressPercent(15);
     setUploadProgressText("Reading file and preparing analysis...");
     setUploadSuccessMsg("");
     setExtractedDataSummary(null);
-
-    const applyParsedData = (p: ParsedLetterResult) => {
-      const isMulti = initialMode === "multi" || p.mode === "multi" || (p.multiFolios && p.multiFolios.length > 1);
-      if (initialMode === "single") {
-        setMode("single");
-      } else if (isMulti) {
-        setMode("multi");
-      } else {
-        setMode("single");
-      }
-
-      if (p.multiFolios && p.multiFolios.length > 0) {
-        const enriched = p.multiFolios.map(m => {
-          const compInfo = formatCompanyWithSymbol(m.company);
-          return {
-            folio: m.folio || "— Not provided",
-            company: compInfo.isFound ? compInfo.displayName : (m.company || ""),
-            shares: m.shares || "—",
-            certificates: m.certificates || "—",
-            stampDuty: m.stampDuty || "–"
-          };
-        });
-        setMultiFolios(enriched);
-      }
-
-      setFolio(p.folio || "");
-      if (p.company) setCompany(p.company);
-      if (p.compSymbol) setCompSymbol(p.compSymbol);
-      setDeceased(p.deceased || "");
-      setLegalHeir(p.legalHeir || "");
-      if (p.applicantFather) {
-        setApplicantFather(p.applicantFather);
-      }
-      setRelation(p.relation || "Legal Heir");
-      if (p.address) {
-        setAddress(p.address);
-      }
-      setContactNo(p.contactNo || "");
-      if (p.shares) setShares(p.shares);
-      if (p.certificates) setCertificates(p.certificates);
-      if (p.scripts) setScripts(p.scripts);
-      if (p.refNo) setRefNo(p.refNo);
-      
-      const currentRec = p.receivedDocs && p.receivedDocs.length > 0 ? p.receivedDocs : receivedDocs;
-      setReceivedDocs(currentRec);
-
-      const gap = p.gapAnalysis || calculateDocumentGap(currentRec);
-      setGapAnalysis(gap);
-
-      if (gap.missingDocs && gap.missingDocs.length > 0) {
-        setRequiredDocs(gap.missingDocs);
-      }
-      if (p.hasLostShares || gap.hasLostShares) {
-        setHasLostShares(true);
-      } else {
-        setHasLostShares(false);
-      }
-
-      setExtractedDataSummary({
-        folio: p.folio || "",
-        company: p.company || p.compSymbol || "",
-        deceased: p.deceased || "",
-        legalHeir: p.legalHeir || "",
-        contactNo: p.contactNo || "",
-        address: p.address || ""
-      });
-
-      setUploadSuccessMsg("Letter analyzed! 100% Completed — all data reflected into letter.");
-    };
 
     try {
       const isImg = file.type.startsWith("image/") || file.name.match(/\.(jpg|jpeg|png|webp|bmp)$/i);
@@ -654,18 +737,19 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
         console.warn("Server parse request failed, attempting browser fallback:", serverErr);
       }
 
-      // Priority 2: In-browser OCR fallback for standard printed images if server is unreachable
-      if (!parsedResult && isImg) {
-        setUploadProgressPercent(50);
+      // Priority 2: In-browser OCR fallback for standard printed images if server is unreachable or extracted nothing
+      const hasServerData = parsedResult && (parsedResult.folio || parsedResult.company || parsedResult.deceased || parsedResult.legalHeir || (parsedResult.multiFolios && parsedResult.multiFolios.length > 0));
+      if (!hasServerData && isImg) {
+        setUploadProgressPercent(55);
         setUploadProgressText("Running high-accuracy OCR fallback on letter image...");
         try {
           const ocrText = await runBrowserOCR(file, (pct, status) => {
-            const mappedPct = Math.min(85, Math.max(50, pct));
+            const mappedPct = Math.min(85, Math.max(55, pct));
             setUploadProgressPercent(mappedPct);
             setUploadProgressText(status);
           });
 
-          if (ocrText && ocrText.trim().length > 20) {
+          if (ocrText && ocrText.trim().length > 15) {
             setUploadProgressPercent(90);
             setUploadProgressText("Extracting Folio, Deceased, Heir & Company details (90%)...");
             parsedResult = parseLetterText(ocrText);
@@ -676,9 +760,18 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
       }
 
       if (parsedResult) {
-        setUploadProgressPercent(100);
-        setUploadProgressText("100% Complete! Auto-reflecting all details into letter...");
-        applyParsedData(parsedResult);
+        const applied = applyParsedData(parsedResult, parsedResult.rawTextPreview || "", fallbackPreset);
+        if (applied) {
+          setUploadProgressPercent(100);
+          setUploadProgressText("100% Complete! Opening Dedicated Letter Workspace...");
+        } else if (fallbackPreset) {
+          applyParsedData(fallbackPreset as ParsedLetterResult);
+          setUploadProgressPercent(100);
+        } else {
+          throw new Error("Could not extract letter particulars. Please upload a clearer photo or paste the letter text.");
+        }
+      } else if (fallbackPreset) {
+        applyParsedData(fallbackPreset as ParsedLetterResult);
       } else {
         throw new Error("Could not extract text from document");
       }
@@ -708,39 +801,13 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to parse text");
 
-      const p = data.parsed;
-      if (p.folio) setFolio(p.folio);
-      if (p.company) setCompany(p.company);
-      if (p.compSymbol) setCompSymbol(p.compSymbol);
-      if (p.deceased) setDeceased(p.deceased);
-      if (p.legalHeir) setLegalHeir(p.legalHeir);
-      if (p.relation) setRelation(p.relation);
-      if (p.address) setAddress(p.address);
-      if (p.contactNo) setContactNo(p.contactNo);
-      if (p.shares) setShares(p.shares);
-      if (p.certificates) setCertificates(p.certificates);
-      if (p.scripts) setScripts(p.scripts);
-      if (p.refNo) setRefNo(p.refNo);
-      
-      const currentRec = p.receivedDocs && p.receivedDocs.length > 0 ? p.receivedDocs : receivedDocs;
-      setReceivedDocs(currentRec);
-
-      const gap = p.gapAnalysis || calculateDocumentGap(currentRec, pastedText);
-      setGapAnalysis(gap);
-
-      if (gap.missingDocs && gap.missingDocs.length > 0) {
-        setRequiredDocs(gap.missingDocs);
+      const applied = applyParsedData(data.parsed, pastedText);
+      if (!applied) {
+        alert("Could not detect shareholder particulars from pasted text. Please verify the text.");
+      } else {
+        setPasteModalOpen(false);
+        setPastedText("");
       }
-      if (gap.hasLostShares) {
-        setHasLostShares(true);
-      }
-
-
-      setUploadSuccessMsg(
-        `Letter text analyzed! Extracted Folio: ${p.folio || 'N/A'}, Company: ${p.compSymbol || 'N/A'}. Received ${gap.receivedCount} of ${gap.totalRequirementsCount} documents. Response letter auto-prepared for the ${gap.missingDocs.length} remaining requirements!`
-      );
-      setPasteModalOpen(false);
-      setPastedText("");
     } catch (err: any) {
       console.error("Parse pasted text error:", err);
       alert(err.message || "Failed to parse pasted text.");
@@ -1161,6 +1228,7 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
     if (!scan) return;
     setActiveLoadedScan(scan);
     setNewScanAlert(null);
+    setShowMobileInbox(false);
 
     // Mark as processed in background
     fetch("/api/letters/mobile-uploads", {
@@ -1169,69 +1237,16 @@ export function MainLetterGenerator({ initialMode = "single" }: { initialMode?: 
       body: JSON.stringify({ id: scan.id, status: "PROCESSED" }),
     }).catch(() => {});
 
-    // Fast-path: If scan.extractedData is already available, apply it immediately
     const ed = scan.extractedData || {};
-    if (ed.deceased || ed.folio || ed.company || ed.legalHeir) {
-      if (ed.deceased) setDeceased(ed.deceased);
-      if (ed.legalHeir) setLegalHeir(ed.legalHeir);
-      if (ed.applicantFather) setApplicantFather(ed.applicantFather);
-      if (ed.address) setAddress(ed.address);
-      if (ed.contactNo) setContactNo(ed.contactNo);
-      if (ed.company) {
-        setCompany(ed.company);
-        const sym = lookupSymbol(ed.company) || ed.compSymbol || "COMP";
-        setCompSymbol(sym);
-        if (ed.folio) {
-          setRefNo(`CDCSR/LTC/${sym}/${ed.folio}/26`);
-        }
-      }
-      if (ed.folio) {
-        setFolio(ed.folio);
-        if (!ed.company && compSymbol) {
-          setRefNo(`CDCSR/LTC/${compSymbol}/${ed.folio}/26`);
-        }
-      }
-      if (ed.shares) setShares(ed.shares);
-      if (ed.certificates) setCertificates(ed.certificates);
-      if (ed.scripts) setScripts(ed.scripts);
-
-      if (ed.receivedDocs && Array.isArray(ed.receivedDocs) && ed.receivedDocs.length > 0) {
-        setReceivedDocs(ed.receivedDocs);
-        const gap = calculateDocumentGap(ed.receivedDocs);
-        setGapAnalysis(gap);
-        if (gap.missingDocs.length > 0) {
-          setRequiredDocs(gap.missingDocs);
-        }
-      }
-
-      setExtractedDataSummary({
-        folio: ed.folio || folio,
-        company: ed.company || company,
-        deceased: ed.deceased || deceased,
-        legalHeir: ed.legalHeir || legalHeir,
-        contactNo: ed.contactNo || contactNo,
-        address: ed.address || address
-      });
-
-      setUploadSuccessMsg(`Mobile letter scan loaded! Particulars for ${ed.deceased || 'deceased'} automatically populated into letter.`);
+    if (ed.deceased || ed.folio || ed.company || ed.legalHeir || (ed.multiFolios && ed.multiFolios.length > 0)) {
+      applyParsedData(ed as ParsedLetterResult);
     }
 
-    // Comprehensive path: If scan has imageBase64, always run through full handleFileUpload pipeline
-    // to guarantee 100% deep extraction identical to standard file upload!
+    // Run full image pipeline to capture all fields accurately while preserving ed as fallbackPreset
     if (scan.imageBase64) {
-      try {
-        const parts = scan.imageBase64.split(",");
-        const b64 = parts.length > 1 ? parts[1] : parts[0];
-        const mime = parts.length > 1 ? parts[0].split(":")[1]?.split(";")[0] : (scan.mimeType || "image/jpeg");
-        const binaryString = atob(b64);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        const file = new File([bytes], `mobile_scan_${scan.id}.jpg`, { type: mime || "image/jpeg" });
-        await handleFileUpload(file);
-      } catch (convErr) {
-        console.warn("Base64 to file conversion fallback:", convErr);
+      const file = base64ScanToFile(scan);
+      if (file) {
+        await handleFileUpload(file, ed);
       }
     }
   };
@@ -1285,7 +1300,15 @@ Encl.:  As stated above.`;
   };
 
   return (
-    <div className="w-full max-w-screen-2xl mx-auto pb-12">
+    <div className={isDedicated ? "w-full min-h-screen bg-slate-100 pb-12" : "w-full max-w-screen-2xl mx-auto pb-12"}>
+
+      <DedicatedWorkspaceBar
+        title={mode === "multi" ? "Various Folios 1st Intimation Letter" : "1st Intimation Letter (Single Folio)"}
+        subtitle={`${company || "Select Company"}${folio ? ` • Folio # ${folio}` : ""}${deceased ? ` • Late ${deceased}` : ""}`}
+        getSnapshot={buildSnapshot}
+      />
+
+      <div className={isDedicated ? "px-4 sm:px-6 pt-4 max-w-[1800px] mx-auto" : ""}>
 
       {/* Mobile Scans Inbox Dialog */}
       <MobileScansInbox 
@@ -2828,7 +2851,7 @@ Encl.:  As stated above.`;
                 </div>
               </CardHeader>
 
-              <CardContent className="p-5 font-serif text-[12px] leading-relaxed text-slate-800 space-y-3.5 max-h-[750px] overflow-y-auto select-text bg-[#fcfcfc]" style={{ fontSize: `${(12 * previewZoom) / 100}px` }}>
+              <CardContent className={`p-5 font-serif text-[12px] leading-relaxed text-slate-800 space-y-3.5 overflow-y-auto select-text bg-[#fcfcfc] ${isDedicated ? "max-h-[calc(100vh-140px)]" : "max-h-[750px]"}`} style={{ fontSize: `${(12 * previewZoom) / 100}px` }}>
 
               {/* Header Info */}
               <div className="font-sans text-xs pb-1 border-b space-y-0.5">
@@ -3032,7 +3055,7 @@ Encl.:  As stated above.`;
         </div>
         )}
       </div>
-
+      </div>
 
       {/* Add New Company Modal */}
       <Dialog open={showAddCompanyModal} onOpenChange={setShowAddCompanyModal}>

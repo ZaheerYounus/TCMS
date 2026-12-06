@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useEffect } from "react";
 import { 
   CreditCard, 
   Plus, 
@@ -17,6 +17,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { exportChequesDeliveryDocx } from "@/lib/docxExport";
+import { LetterUploadZone } from "@/components/letters/LetterUploadZone";
+import { DedicatedWorkspaceBar } from "@/components/letters/DedicatedWorkspaceBar";
+import { useDedicatedMode } from "@/components/layout/DedicatedModeContext";
 
 export interface ChequeRow {
   beneficiary: string;
@@ -58,11 +61,26 @@ export function ChequesDeliveryLetter() {
   const [signatory2, setSignatory2] = useState("Authorized Signatory");
 
   // UI States
+  const { isDedicated, setDedicated, consumeNewTabSnapshot } = useDedicatedMode();
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState("");
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const snap = consumeNewTabSnapshot();
+    if (!snap) return;
+    if (snap.refNo !== undefined) setRefNo(snap.refNo);
+    if (snap.date !== undefined) setDate(snap.date);
+    if (snap.recipientName !== undefined) setRecipientName(snap.recipientName);
+    if (snap.recipientAddress !== undefined) setRecipientAddress(snap.recipientAddress);
+    if (snap.recipientContact !== undefined) setRecipientContact(snap.recipientContact);
+    if (snap.company !== undefined) setCompany(snap.company);
+    if (snap.deceased !== undefined) setDeceased(snap.deceased);
+    if (snap.folio !== undefined) setFolio(snap.folio);
+    if (snap.totalAmount !== undefined) setTotalAmount(snap.totalAmount);
+    if (Array.isArray(snap.chequeRows)) setChequeRows(snap.chequeRows);
+  }, [consumeNewTabSnapshot]);
 
   // Recalculate total amount when rows change
   const updateTotalAmount = (rows: ChequeRow[]) => {
@@ -151,11 +169,32 @@ export function ChequesDeliveryLetter() {
     }
   };
 
-  // Fast AI scan using backend route (Gemini 3.5 Flash-Lite)
-  const handleFileUpload = async (file: File) => {
+  // Fast AI scan using backend route + mobile scan support
+  const handleFileUpload = async (file: File, preExtracted?: any) => {
     setUploading(true);
     setUploadSuccess("");
+    const applyParsed = (d: any) => {
+      if (!d) return false;
+      const hasAny = Boolean(d.deceased || d.legalHeir || d.company || d.folio || (d.chequeRows && d.chequeRows.length > 0));
+      if (!hasAny) return false;
+      if (d.deceased) setDeceased(d.deceased.replace(/^Late\s+/i, ""));
+      if (d.legalHeir) setRecipientName(d.legalHeir);
+      if (d.address !== undefined) setRecipientAddress(d.address || "");
+      if (d.contactNo) setRecipientContact(d.contactNo);
+      if (d.refNo) setRefNo(d.refNo);
+      if (d.company) setCompany(d.company);
+      if (d.folio) setFolio(d.folio);
+      if (d.chequeRows && Array.isArray(d.chequeRows) && d.chequeRows.length > 0) {
+        setChequeRows(d.chequeRows);
+        updateTotalAmount(d.chequeRows);
+      }
+      if (d.totalAmount) setTotalAmount(d.totalAmount);
+      return true;
+    };
+
     try {
+      if (preExtracted) applyParsed(preExtracted);
+
       const formData = new FormData();
       formData.append("file", file);
 
@@ -170,43 +209,22 @@ export function ChequesDeliveryLetter() {
 
       const json = await res.json();
       if (json.success && (json.parsed || json.data)) {
-        const d = json.parsed || json.data;
-        if (d.deceased) {
-          const cleanDeceased = d.deceased.replace(/^Late\s+/i, "");
-          setDeceased(cleanDeceased);
+        const d = { ...(preExtracted || {}), ...(json.parsed || json.data) };
+        if (applyParsed(d) || applyParsed(preExtracted)) {
+          setUploadSuccess("Document analyzed successfully. Cheque details updated.");
+          setDedicated(true);
+          setTimeout(() => setUploadSuccess(""), 4000);
+        } else {
+          throw new Error("Could not extract cheque particulars. Please check the image quality.");
         }
-        if (d.legalHeir) {
-          setRecipientName(d.legalHeir);
-        }
-        setRecipientAddress(d.address || "");
-        if (d.contactNo) {
-          setRecipientContact(d.contactNo);
-        }
-        if (d.refNo) {
-          setRefNo(d.refNo);
-        }
-        if (d.company) {
-          setCompany(d.company);
-        }
-        if (d.folio) {
-          setFolio(d.folio);
-        }
-        if (d.chequeRows && Array.isArray(d.chequeRows) && d.chequeRows.length > 0) {
-          setChequeRows(d.chequeRows);
-          updateTotalAmount(d.chequeRows);
-        }
-        if (d.totalAmount) {
-          setTotalAmount(d.totalAmount);
-        }
-
-        setUploadSuccess("Company covering letter analyzed successfully. Cheque details updated.");
-        setTimeout(() => setUploadSuccess(""), 4000);
       } else {
         throw new Error(json.error || "Failed to parse document");
       }
     } catch (err: any) {
       console.error("AI Upload Error:", err);
-      alert(`AI Extraction note: ${err.message || "Could not extract data"}`);
+      if (!preExtracted) {
+        alert(`AI Extraction note: ${err.message || "Could not extract data"}`);
+      }
     } finally {
       setUploading(false);
     }
@@ -253,53 +271,24 @@ Encl.: As stated above.
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8">
+    <div className={isDedicated ? "min-h-screen bg-slate-100 pb-8" : ""}>
+      <DedicatedWorkspaceBar
+        title="Delivery of Dividend Cheques Letter"
+        subtitle={`${company}${folio ? ` • Folio # ${folio}` : ""}`}
+        getSnapshot={() => ({ refNo, date, recipientName, recipientAddress, recipientContact, company, deceased, folio, totalAmount, chequeRows })}
+      />
+      <div className={isDedicated ? "px-4 sm:px-6 pt-4 max-w-[1800px] mx-auto grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8" : "grid grid-cols-1 xl:grid-cols-12 gap-6 items-start pb-8"}>
       {/* Left Form: Dedicated Inputs (5 cols) */}
       <div className="xl:col-span-5 space-y-4">
           
-          {/* Quick AI Upload / Camera Dropzone */}
-          <Card className="border-dashed border-2 border-slate-300 bg-slate-50/60 hover:bg-slate-50 transition-all">
-            <CardContent className="p-4">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.doc,.txt,.jpg,.jpeg,.png,.webp,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
-                className="hidden"
-                onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
-              />
-              <div 
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center justify-between cursor-pointer group"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-lg bg-orange-100 text-[#F37021] group-hover:scale-105 transition-transform">
-                    <UploadCloud className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <span>Upload Cheques Letter / Ref</span>
-                      <Badge variant="outline" className="text-[10px] bg-white text-[#F37021] border-orange-200 py-0">
-                        AI Vision &amp; Docx
-                      </Badge>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {uploading ? "Analyzing document..." : "Drop letter (Word .docx/.doc, PDF, or image) to auto-fill details"}
-                    </p>
-                  </div>
-                </div>
-                <Button size="sm" variant="ghost" className="text-xs text-[#0B2B5E] font-semibold">
-                  Browse
-                </Button>
-              </div>
-
-              {uploadSuccess && (
-                <div className="mt-2 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-1.5 flex items-center gap-1.5">
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>{uploadSuccess}</span>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          {/* Quick AI Upload + Mobile Inwards Scan Zone */}
+          <LetterUploadZone
+            title="Upload Cheques Letter / Mobile Scan"
+            subtitle="Drop letter (Word, PDF, Image) or pick from Mobile Inwards"
+            uploading={uploading}
+            uploadSuccess={uploadSuccess}
+            onFileSelected={handleFileUpload}
+          />
 
           {/* Letter Parameters Form */}
           <Card className="shadow-xs border-slate-200">
@@ -618,5 +607,6 @@ Encl.: As stated above.
 
         </div>
       </div>
+    </div>
     );
 }

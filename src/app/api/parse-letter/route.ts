@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseLetterText } from '@/lib/letterParser';
-import { analyzeDocumentWithGemini, DEFAULT_GEMINI_KEY } from '@/lib/geminiVision';
+import { analyzeDocumentWithGemini, analyzeTextWithGemini, DEFAULT_GEMINI_KEY } from '@/lib/geminiVision';
 import Tesseract from 'tesseract.js';
 import zlib from 'zlib';
 import fs from 'fs';
@@ -244,7 +244,21 @@ function enrichWithMISDatabase(parsed: any) {
 
       if (!parsed.shares || parsed.shares === '0') {
         parsed.shares = '—';
+      }
+      if (!parsed.certificates || parsed.certificates === '0') {
         parsed.certificates = '—';
+      }
+      if (parsed.company) {
+        const formatted = formatCompanyWithSymbol(parsed.company);
+        if (formatted.isFound) {
+          parsed.company = formatted.fullName || formatted.displayName;
+          parsed.compSymbol = formatted.symbol || lookupSymbol(parsed.company) || parsed.compSymbol || '';
+        }
+      }
+      if (!parsed.refNo && parsed.folio && parsed.compSymbol) {
+        parsed.refNo = parsed.mode === 'multi'
+          ? `CDCSR/LTC/GEN/${parsed.compSymbol}/${parsed.folio}/26`
+          : `CDCSR/LTC/${parsed.compSymbol}/${parsed.folio}/26`;
       }
     }
 
@@ -388,6 +402,27 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Priority 2: Use Gemini AI on extracted document text (.docx/.doc/.txt/text-PDF)
+      if (geminiKey && extractedText && extractedText.trim().length >= 15) {
+        try {
+          const aiTextRes = await analyzeTextWithGemini(extractedText, geminiKey);
+          if (aiTextRes.success && aiTextRes.parsed) {
+            let parsed = aiTextRes.parsed;
+            parsed = enrichWithMISDatabase(parsed);
+            return NextResponse.json({
+              success: true,
+              filename: file.name,
+              parsed,
+              data: parsed,
+              source: 'gemini_text',
+              textPreview: extractedText.slice(0, 600)
+            });
+          }
+        } catch (aiTextErr) {
+          console.warn("Gemini text analysis fallback to regex:", aiTextErr);
+        }
+      }
+
       let parsed = parseLetterText(extractedText);
       parsed = enrichWithMISDatabase(parsed);
 
@@ -407,10 +442,12 @@ export async function POST(req: NextRequest) {
     if (body.base64) {
       const buffer = Buffer.from(body.base64, 'base64');
       const filename = body.filename || 'letter.docx';
-      const isImg = filename.match(/\.(jpg|jpeg|png|webp|bmp)$/i);
-      if (geminiKey && isImg) {
+      const isImg = !!filename.match(/\.(jpg|jpeg|png|webp|bmp|tif|tiff)$/i);
+      const isBase64Pdf = filename.toLowerCase().endsWith('.pdf');
+      if (geminiKey && (isImg || isBase64Pdf)) {
         try {
-          const aiRes = await analyzeDocumentWithGemini(buffer, 'image/jpeg', geminiKey);
+          const mimeType = isBase64Pdf ? 'application/pdf' : 'image/jpeg';
+          const aiRes = await analyzeDocumentWithGemini(buffer, mimeType, geminiKey);
           if (aiRes.success && aiRes.parsed) {
             let parsed = aiRes.parsed;
             parsed = enrichWithMISDatabase(parsed);
@@ -443,6 +480,25 @@ export async function POST(req: NextRequest) {
         data: fallbackParsed,
         textPreview: ""
       });
+    }
+
+    if (geminiKey && text.trim().length >= 15) {
+      try {
+        const aiTextRes = await analyzeTextWithGemini(text, geminiKey);
+        if (aiTextRes.success && aiTextRes.parsed) {
+          let parsed = aiTextRes.parsed;
+          parsed = enrichWithMISDatabase(parsed);
+          return NextResponse.json({
+            success: true,
+            parsed,
+            data: parsed,
+            source: 'gemini_text',
+            textPreview: text.slice(0, 600)
+          });
+        }
+      } catch (e) {
+        console.warn("JSON text Gemini fallback:", e);
+      }
     }
 
     let parsed = parseLetterText(text);
